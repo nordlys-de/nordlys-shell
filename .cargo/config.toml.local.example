@@ -1,0 +1,6 @@
+# Copy to `.cargo/config.toml` (git-ignored) to develop against a sibling
+# checkout of `nordlys-core` instead of fetching from GitHub.
+[patch."https://github.com/nordlys-de/nordlys-core.git"]
+nordlys-config = { path = "../nordlys-core/crates/nordlys-config" }
+nordlys-ipc = { path = "../nordlys-core/crates/nordlys-ipc" }
+nordlys-stage = { path = "../nordlys-core/crates/nordlys-stage" }
