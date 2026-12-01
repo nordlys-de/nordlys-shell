@@ -183,20 +183,31 @@ fn watch_config(path: PathBuf, every: Duration) -> mpsc::UnboundedReceiver<nordl
     std::thread::spawn(move || {
         let stamp = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
         let mut last = stamp(&path);
+        let mut current = nordlys_config::Config::load(&path).unwrap_or_default();
+        let mut last_palette = current.palette();
         while !tx.is_closed() {
             std::thread::sleep(every);
             let now = stamp(&path);
-            if now == last {
-                continue;
-            }
-            last = now;
-            match nordlys_config::Config::load(&path) {
-                Ok(c) => {
-                    if tx.unbounded_send(c).is_err() {
+            if now != last {
+                last = now;
+                match nordlys_config::Config::load(&path) {
+                    Ok(c) => {
+                        last_palette = c.palette();
+                        current = c.clone();
+                        if tx.unbounded_send(c).is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) => eprintln!("nordlys-shell: keeping the old settings: {e}"),
+                }
+            } else if current.theme.schedule != nordlys_config::ThemeSchedule::Manual {
+                let next_palette = current.palette();
+                if next_palette != last_palette {
+                    last_palette = next_palette;
+                    if tx.unbounded_send(current.clone()).is_err() {
                         return;
                     }
                 }
-                Err(e) => eprintln!("nordlys-shell: keeping the old settings: {e}"),
             }
         }
     });

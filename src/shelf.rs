@@ -38,8 +38,22 @@ const MAX_SLOTS: usize = 8;
 /// The compositor adds the margin to the exclusive zone, so the zone is the
 /// rail's own width: adding the indent here would reserve it twice.
 pub fn placement(bar: &BarConfig, gaps: &Gaps, zone: u32) -> ((i32, i32, i32, i32), i32) {
+    placement_for(bar, gaps, nordlys_config::ShelfEdge::Left, zone)
+}
+
+pub fn placement_for(
+    bar: &BarConfig,
+    gaps: &Gaps,
+    edge: nordlys_config::ShelfEdge,
+    zone: u32,
+) -> ((i32, i32, i32, i32), i32) {
     let (below, side) = (bar.gap as i32, gaps.shelf as i32);
-    ((below, 0, 0, side), zone as i32)
+    let margin = match edge {
+        nordlys_config::ShelfEdge::Left => (below, 0, 0, side),
+        nordlys_config::ShelfEdge::Right => (below, side, 0, 0),
+        nordlys_config::ShelfEdge::Bottom => (0, 0, side, 0),
+    };
+    (margin, zone as i32)
 }
 
 pub struct Shelf {
@@ -64,6 +78,7 @@ pub struct Shelf {
     unread: std::collections::HashMap<String, usize>,
     /// Pinned app ids from `stage.pinned`.
     pinned: Vec<String>,
+    edge: nordlys_config::ShelfEdge,
 }
 
 /// What reading a preview file found.
@@ -115,6 +130,7 @@ impl Shelf {
             rail_hovered: false,
             unread: std::collections::HashMap::new(),
             pinned: config.stage.pinned.clone(),
+            edge: config.stage.shelf_edge,
         }
     }
 
@@ -177,14 +193,30 @@ impl Shelf {
         if self.preview {
             return Task::none();
         }
-        let width = if self.hover.is_some() {
-            self.width.round().max(1.0) as u32 + FLYOUT_GAP as u32 + FLYOUT as u32
-        } else if self.peek && !self.rail_hovered {
+        let main_dim = if self.peek && !self.rail_hovered && self.hover.is_none() {
             8
         } else {
             self.width.round().max(1.0) as u32
         };
-        Task::done(Message::SizeChange((width, 0)))
+        let size = match self.edge {
+            nordlys_config::ShelfEdge::Bottom => {
+                let h = if self.hover.is_some() {
+                    main_dim + FLYOUT_GAP as u32 + 160
+                } else {
+                    main_dim
+                };
+                (0, h)
+            }
+            nordlys_config::ShelfEdge::Left | nordlys_config::ShelfEdge::Right => {
+                let w = if self.hover.is_some() {
+                    main_dim + FLYOUT_GAP as u32 + FLYOUT as u32
+                } else {
+                    main_dim
+                };
+                (w, 0)
+            }
+        };
+        Task::done(Message::SizeChange(size))
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -197,9 +229,24 @@ impl Shelf {
                 self.width = f32::from(c.stage.shelf_width);
                 self.peek = c.stage.layout == nordlys_config::Layout::Peek;
                 self.pinned = c.stage.pinned.clone();
+                self.edge = c.stage.shelf_edge;
                 if !self.preview {
-                    let (margin, exclusive) = placement(&self.bar, &self.gaps, self.zone());
+                    use iced_layershell::reexport::Anchor;
+                    let anchor = match self.edge {
+                        nordlys_config::ShelfEdge::Left => {
+                            Anchor::Left | Anchor::Top | Anchor::Bottom
+                        }
+                        nordlys_config::ShelfEdge::Right => {
+                            Anchor::Right | Anchor::Top | Anchor::Bottom
+                        }
+                        nordlys_config::ShelfEdge::Bottom => {
+                            Anchor::Bottom | Anchor::Left | Anchor::Right
+                        }
+                    };
+                    let (margin, exclusive) =
+                        placement_for(&self.bar, &self.gaps, self.edge, self.zone());
                     return Task::batch([
+                        Task::done(Message::AnchorChange(anchor)),
                         Task::done(Message::MarginChange(margin)),
                         Task::done(Message::ExclusiveZoneChange(exclusive)),
                         self.resize(),
@@ -312,41 +359,27 @@ impl Shelf {
     pub fn view(&self) -> Element<'_, Message> {
         let r = Rail::of(&self.palette);
         if self.peek && !self.rail_hovered && self.hover.is_none() && !self.preview {
-            let strip = container(Space::new().width(6).height(Length::Fill))
-                .style(r.rail_style())
-                .height(Length::Fill);
-            return mouse_area(
-                container(strip)
-                    .padding([12, 0])
-                    .height(Length::Fill)
-                    .width(8),
-            )
-            .on_enter(Message::RailEnter)
-            .into();
+            let wrapped = match self.edge {
+                nordlys_config::ShelfEdge::Bottom => container(
+                    container(Space::new().width(Length::Fill).height(6))
+                        .style(r.rail_style())
+                        .width(Length::Fill),
+                )
+                .padding([0, 12])
+                .width(Length::Fill)
+                .height(8),
+                _ => container(
+                    container(Space::new().width(6).height(Length::Fill))
+                        .style(r.rail_style())
+                        .height(Length::Fill),
+                )
+                .padding([12, 0])
+                .height(Length::Fill)
+                .width(8),
+            };
+            return mouse_area(wrapped).on_enter(Message::RailEnter).into();
         }
         let tile = self.tile();
-
-        let mut tiles = column![ui::section_label("Shelf", r)]
-            .spacing(GAP)
-            .align_x(Alignment::Center);
-        for (i, w) in self.windows.iter().take(MAX_SLOTS).enumerate() {
-            let unread = self.unread.get(&w.app.to_lowercase()).copied().unwrap_or(0);
-            tiles = tiles.push(slot(i, w, self.hover == Some(i), unread, r, tile));
-        }
-        if self.windows.is_empty() && self.pinned.is_empty() {
-            tiles = tiles.push(
-                container(Space::new().width(tile - 4.0).height(tile - 4.0)).style(move |_| {
-                    container::Style {
-                        border: Border {
-                            radius: r.corner(14.0).into(),
-                            width: 1.5,
-                            color: r.chip_border,
-                        },
-                        ..container::Style::default()
-                    }
-                }),
-            );
-        }
         let unpinned_open: Vec<&String> = self
             .pinned
             .iter()
@@ -355,38 +388,124 @@ impl Shelf {
                 !self.windows.iter().any(|w| w.app.to_lowercase() == low)
             })
             .collect();
-        if !unpinned_open.is_empty() {
-            tiles = tiles.push(Space::new().height(Length::Fill));
-            for id in unpinned_open {
-                tiles = tiles.push(pinned_slot(id, r, tile));
-            }
-        }
-        let rail = container(tiles)
-            .width(self.width)
-            .height(Length::Fill)
-            .padding([12, 0])
-            .align_x(Horizontal::Center)
-            .style(r.rail_style());
-
-        let mut layout = row![rail].spacing(FLYOUT_GAP);
-        if let Some(w) = self.hover.and_then(|i| self.windows.get(i).map(|w| (i, w))) {
+        let hovered_flyout = self.hover.and_then(|i| {
+            let w = self.windows.get(i)?;
             let picture = self
                 .picture
                 .as_ref()
-                .filter(|(id, ..)| *id == w.1.id)
+                .filter(|(id, ..)| *id == w.id)
                 .map(|(.., h)| h.clone());
-            layout = layout.push(flyout(w.0, w.1, picture, r, tile));
-        }
-        let page = container(layout)
-            .padding(iced::Padding {
-                left: 0.0,
-                top: 12.0,
-                bottom: 12.0,
-                right: 0.0,
-            })
-            .align_x(Horizontal::Left)
-            .width(Length::Fill)
-            .height(Length::Fill);
+            Some(flyout(i, w, picture, r, tile))
+        });
+
+        let page: Element<'_, Message> = if self.edge == nordlys_config::ShelfEdge::Bottom {
+            let mut tiles = row![ui::section_label("Shelf", r)]
+                .spacing(GAP)
+                .align_y(Alignment::Center);
+            for (i, w) in self.windows.iter().take(MAX_SLOTS).enumerate() {
+                let unread = self.unread.get(&w.app.to_lowercase()).copied().unwrap_or(0);
+                tiles = tiles.push(slot(i, w, self.hover == Some(i), unread, r, tile));
+            }
+            if self.windows.is_empty() && unpinned_open.is_empty() {
+                tiles = tiles.push(
+                    container(Space::new().width(tile - 4.0).height(tile - 4.0)).style(move |_| {
+                        container::Style {
+                            border: Border {
+                                radius: r.corner(14.0).into(),
+                                width: 1.5,
+                                color: r.chip_border,
+                            },
+                            ..container::Style::default()
+                        }
+                    }),
+                );
+            }
+            if !unpinned_open.is_empty() {
+                tiles = tiles.push(Space::new().width(Length::Fill));
+                for id in unpinned_open {
+                    tiles = tiles.push(pinned_slot(id, r, tile));
+                }
+            }
+            let rail = container(tiles)
+                .width(Length::Fill)
+                .height(self.width)
+                .padding([0, 12])
+                .align_y(Vertical::Center)
+                .style(r.rail_style());
+            let mut col = column![].spacing(FLYOUT_GAP);
+            if let Some(f) = hovered_flyout {
+                col = col.push(f);
+            }
+            col = col.push(rail);
+            container(col)
+                .padding([0, 12])
+                .align_y(Vertical::Bottom)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            let mut tiles = column![ui::section_label("Shelf", r)]
+                .spacing(GAP)
+                .align_x(Alignment::Center);
+            for (i, w) in self.windows.iter().take(MAX_SLOTS).enumerate() {
+                let unread = self.unread.get(&w.app.to_lowercase()).copied().unwrap_or(0);
+                tiles = tiles.push(slot(i, w, self.hover == Some(i), unread, r, tile));
+            }
+            if self.windows.is_empty() && unpinned_open.is_empty() {
+                tiles = tiles.push(
+                    container(Space::new().width(tile - 4.0).height(tile - 4.0)).style(move |_| {
+                        container::Style {
+                            border: Border {
+                                radius: r.corner(14.0).into(),
+                                width: 1.5,
+                                color: r.chip_border,
+                            },
+                            ..container::Style::default()
+                        }
+                    }),
+                );
+            }
+            if !unpinned_open.is_empty() {
+                tiles = tiles.push(Space::new().height(Length::Fill));
+                for id in unpinned_open {
+                    tiles = tiles.push(pinned_slot(id, r, tile));
+                }
+            }
+            let rail = container(tiles)
+                .width(self.width)
+                .height(Length::Fill)
+                .padding([12, 0])
+                .align_x(Horizontal::Center)
+                .style(r.rail_style());
+            let layout = if self.edge == nordlys_config::ShelfEdge::Right {
+                let mut r_row = row![].spacing(FLYOUT_GAP);
+                if let Some(f) = hovered_flyout {
+                    r_row = r_row.push(f);
+                }
+                r_row.push(rail)
+            } else {
+                let mut l_row = row![rail].spacing(FLYOUT_GAP);
+                if let Some(f) = hovered_flyout {
+                    l_row = l_row.push(f);
+                }
+                l_row
+            };
+            container(layout)
+                .padding(iced::Padding {
+                    left: 0.0,
+                    top: 12.0,
+                    bottom: 12.0,
+                    right: 0.0,
+                })
+                .align_x(if self.edge == nordlys_config::ShelfEdge::Right {
+                    Horizontal::Right
+                } else {
+                    Horizontal::Left
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        };
 
         if self.preview {
             let bg = ui::wallpaper(&self.palette);

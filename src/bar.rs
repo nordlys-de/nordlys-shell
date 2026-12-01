@@ -383,8 +383,21 @@ impl Bar {
                 if self.preview {
                     return Task::none();
                 }
-                // The gap changes the space reserved on screen as well as the surface.
+                // The gap and edge change the anchor and space reserved on screen.
+                let anchor = match self.cfg.edge {
+                    nordlys_config::BarEdge::Top => {
+                        iced_layershell::reexport::Anchor::Top
+                            | iced_layershell::reexport::Anchor::Left
+                            | iced_layershell::reexport::Anchor::Right
+                    }
+                    nordlys_config::BarEdge::Bottom => {
+                        iced_layershell::reexport::Anchor::Bottom
+                            | iced_layershell::reexport::Anchor::Left
+                            | iced_layershell::reexport::Anchor::Right
+                    }
+                };
                 return Task::batch([
+                    Task::done(Message::AnchorChange(anchor)),
                     Task::done(Message::ExclusiveZoneChange(
                         reserved(self.gaps.topbar as u32) as i32,
                     )),

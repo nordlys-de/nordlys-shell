@@ -245,6 +245,10 @@ fn bar_layer(config: Config, output: Option<String>) -> Result<(), String> {
 
     let (top, below) = (config.gaps.topbar as u32, config.bar.gap as u32);
     let height = bar::surface(top, below);
+    let anchor = match config.bar.edge {
+        nordlys_config::BarEdge::Top => Anchor::Top | Anchor::Left | Anchor::Right,
+        nordlys_config::BarEdge::Bottom => Anchor::Bottom | Anchor::Left | Anchor::Right,
+    };
     let screen = output.clone();
     iced_layershell::application(
         move || Bar::new(&config, false, screen.clone()),
@@ -258,7 +262,7 @@ fn bar_layer(config: Config, output: Option<String>) -> Result<(), String> {
         default_font: bar::INTER,
         fonts: vec![icons::FONT_BYTES.into()],
         layer_settings: LayerShellSettings {
-            anchor: Anchor::Top | Anchor::Left | Anchor::Right,
+            anchor,
             layer: Layer::Top,
             size: Some((0, height)),
             // Reserve the top gap and the bar; the gap below belongs to
@@ -490,7 +494,7 @@ fn launcher_window(config: Config, query: String) -> Result<(), String> {
 /// Layer settings shared by the two rails: a full-height strip on one edge
 /// that reserves its width, so the stage sits between them.
 fn rail_settings(
-    edge: iced_layershell::reexport::Anchor,
+    edge: nordlys_config::ShelfEdge,
     output: Option<String>,
     margin: (i32, i32, i32, i32),
     exclusive: i32,
@@ -499,13 +503,22 @@ fn rail_settings(
     use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer};
     use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
 
+    let (anchor, size) = match edge {
+        nordlys_config::ShelfEdge::Left => (Anchor::Left | Anchor::Top | Anchor::Bottom, (width, 0)),
+        nordlys_config::ShelfEdge::Right => {
+            (Anchor::Right | Anchor::Top | Anchor::Bottom, (width, 0))
+        }
+        nordlys_config::ShelfEdge::Bottom => {
+            (Anchor::Bottom | Anchor::Left | Anchor::Right, (0, width))
+        }
+    };
     Settings {
         default_font: bar::INTER,
         fonts: vec![icons::FONT_BYTES.into()],
         layer_settings: LayerShellSettings {
-            anchor: edge | Anchor::Top | Anchor::Bottom,
+            anchor,
             layer: Layer::Top,
-            size: Some((width, 0)),
+            size: Some(size),
             margin,
             exclusive_zone: exclusive,
             keyboard_interactivity: KeyboardInteractivity::None,
@@ -519,14 +532,15 @@ fn rail_settings(
 }
 
 fn shelf_layer(config: Config, output: Option<String>) -> Result<(), String> {
-    use iced_layershell::reexport::Anchor;
     let width = u32::from(config.stage.shelf_width);
-    let (margin, exclusive) = shelf::placement(&config.bar, &config.gaps, width);
-    let anchor = match config.stage.shelf_edge {
-        nordlys_config::ShelfEdge::Left => Anchor::Left,
-        nordlys_config::ShelfEdge::Right => Anchor::Right,
-        nordlys_config::ShelfEdge::Bottom => Anchor::Bottom,
+    let edge = config.stage.shelf_edge;
+    let zone = if config.stage.layout == nordlys_config::Layout::Peek {
+        0
+    } else {
+        width
     };
+    let (margin, exclusive) = shelf::placement_for(&config.bar, &config.gaps, edge, zone);
+    let initial = if zone == 0 { 8 } else { width };
     let screen = output.clone();
     iced_layershell::application(
         move || Shelf::new(&config, false, screen.clone()),
@@ -536,7 +550,7 @@ fn shelf_layer(config: Config, output: Option<String>) -> Result<(), String> {
     )
     .style(Shelf::style)
     .subscription(Shelf::subscription)
-    .settings(rail_settings(anchor, output, margin, exclusive, width))
+    .settings(rail_settings(edge, output, margin, exclusive, initial))
     .run()
     .map_err(|e| e.to_string())
 }
@@ -745,6 +759,7 @@ fn apply_theme_preset(name: &str) -> Result<(), String> {
     let path = nordlys_config::default_path();
     let mut text = std::fs::read_to_string(&path).unwrap_or_default();
     let mode_val = if preset.dark { "dark" } else { "light" };
+    text = set_toml_key(&text, "theme", "schedule", "\"manual\"");
     text = set_toml_key(&text, "theme", "mode", &format!("\"{mode_val}\""));
     text = set_toml_key(&text, "theme", "accent", &format!("\"{}\"", preset.accent));
     if let Some(parent) = path.parent() {
